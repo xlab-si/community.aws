@@ -1,0 +1,598 @@
+---
+# Create / modify / delete ladders (check mode, real run, idempotent run) and the ecs_service_info scenarios.
+# The services use a bridge-mode task definition, so no load balancer or container instance is needed.
+- name: set the names used by the ladders
+  set_fact:
+    ecs_ladder_service: "{{ ecs_service_name }}-ladder"
+    ecs_ladder_wait_service: "{{ ecs_service_name }}-ladder-wait"
+    ecs_ladder_family: "{{ ecs_task_name }}-ladder"
+    ecs_ladder_missing_service: "{{ ecs_service_name }}-never-created"
+
+- name: create the first task definition revision
+  ecs_taskdefinition:
+    containers: "{{ ecs_task_containers }}"
+    family: "{{ ecs_ladder_family }}"
+    state: present
+  register: ecs_ladder_td_1
+
+- name: create the second task definition revision
+  ecs_taskdefinition:
+    containers: "{{ ecs_task_containers | map('combine', {'memory': ecs_task_memory | int + 8}) | list }}"
+    family: "{{ ecs_ladder_family }}"
+    state: present
+  register: ecs_ladder_td_2
+
+- name: set the task definition references
+  set_fact:
+    ecs_ladder_task_1: "{{ ecs_ladder_family }}:{{ ecs_ladder_td_1.taskdefinition.revision }}"
+    ecs_ladder_task_2: "{{ ecs_ladder_family }}:{{ ecs_ladder_td_2.taskdefinition.revision }}"
+
+- name: ecs_service ladders
+  block:
+    # I2 - create ladder
+    - name: create service (check mode)
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 0
+      check_mode: true
+      register: ecs_ladder_create_check
+
+    - name: assert the service creation is reported in check mode
+      assert:
+        that:
+          - ecs_ladder_create_check is changed
+          - "ecs_ladder_create_check.msg.startswith('Check mode: would have created')"
+          - ecs_ladder_create_check.service.serviceName == ecs_ladder_service
+
+    - name: assert the service was not created in check mode
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service: "{{ ecs_ladder_service }}"
+        details: true
+      register: ecs_ladder_info
+
+    - assert:
+        that:
+          - ecs_ladder_info.services | length == 0
+          - ecs_ladder_info.services_not_running | length == 1
+          - ecs_ladder_info.services_not_running[0].reason == 'MISSING'
+
+    - name: create service
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 0
+        tags:
+          Env: ladder
+      register: ecs_ladder_create
+
+    - name: assert the service was created
+      assert:
+        that:
+          - ecs_ladder_create is changed
+          - ecs_ladder_create.msg == 'Created service ' ~ ecs_ladder_service ~ '.'
+          - ecs_ladder_create.service.serviceName == ecs_ladder_service
+          - ecs_ladder_create.service.status == 'ACTIVE'
+          - ecs_ladder_create.service.desiredCount == 0
+          - ecs_ladder_create.service.taskDefinition.endswith('/' ~ ecs_ladder_task_1)
+          - "ecs_ladder_create.service.tags == {'Env': 'ladder'}"
+
+    - name: create service again (check mode)
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 0
+        tags:
+          Env: ladder
+      check_mode: true
+      register: ecs_ladder_create_again_check
+
+    - name: create service again
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 0
+        tags:
+          Env: ladder
+      register: ecs_ladder_create_again
+
+    - name: assert the second create changed nothing
+      assert:
+        that:
+          - ecs_ladder_create_again_check is not changed
+          - ecs_ladder_create_again is not changed
+          - ecs_ladder_create_again.msg == 'No changes needed for service ' ~ ecs_ladder_service ~ '.'
+          - ecs_ladder_create_again.service.serviceArn == ecs_ladder_create.service.serviceArn
+
+    # I3 - modify ladder
+    - name: modify desired_count and task_definition (check mode)
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_2 }}"
+        desired_count: 1
+        tags:
+          Env: ladder
+      check_mode: true
+      register: ecs_ladder_modify_check
+
+    - name: assert the modification is reported but not applied in check mode
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service: "{{ ecs_ladder_service }}"
+        details: true
+      register: ecs_ladder_info
+
+    - assert:
+        that:
+          - ecs_ladder_modify_check is changed
+          - "ecs_ladder_modify_check.msg.startswith('Check mode: would have updated')"
+          - ecs_ladder_info.services[0].desiredCount == 0
+          - ecs_ladder_info.services[0].taskDefinition.endswith('/' ~ ecs_ladder_task_1)
+
+    - name: modify desired_count and task_definition
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_2 }}"
+        desired_count: 1
+        tags:
+          Env: ladder
+      register: ecs_ladder_modify
+
+    - name: assert the service was updated in place
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service: "{{ ecs_ladder_service }}"
+        details: true
+      register: ecs_ladder_info
+
+    - assert:
+        that:
+          - ecs_ladder_modify is changed
+          - ecs_ladder_modify.msg == 'Updated service ' ~ ecs_ladder_service ~ '.'
+          - ecs_ladder_modify.service.desiredCount == 1
+          - ecs_ladder_modify.service.taskDefinition.endswith('/' ~ ecs_ladder_task_2)
+          - ecs_ladder_info.services | length == 1
+          - ecs_ladder_info.services[0].serviceArn == ecs_ladder_create.service.serviceArn
+          - ecs_ladder_info.services[0].desiredCount == 1
+
+    - name: modify again with the same values (check mode)
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_2 }}"
+        desired_count: 1
+        tags:
+          Env: ladder
+      check_mode: true
+      register: ecs_ladder_modify_again_check
+
+    - name: modify again with the same values
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_2 }}"
+        desired_count: 1
+        tags:
+          Env: ladder
+      register: ecs_ladder_modify_again
+
+    - assert:
+        that:
+          - ecs_ladder_modify_again_check is not changed
+          - ecs_ladder_modify_again is not changed
+          - ecs_ladder_modify_again.msg.startswith('No changes needed')
+
+    - name: changing the scheduling strategy of an existing service fails, also in check mode
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 1
+        scheduling_strategy: DAEMON
+        tags:
+          Env: ladder
+      check_mode: true
+      ignore_errors: true
+      register: ecs_ladder_strategy_fail
+
+    - assert:
+        that:
+          - ecs_ladder_strategy_fail is failed
+          - "'scheduling strategy' in ecs_ladder_strategy_fail.msg"
+
+    - name: invalid arguments fail with a clear message
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      ignore_errors: true
+      register: ecs_ladder_args_fail
+
+    - assert:
+        that:
+          - ecs_ladder_args_fail is failed
+          - "'task_definition or force_new_deployment' in ecs_ladder_args_fail.msg"
+
+    # B1 (#1414): placement constraints and strategy are not part of the diff yet.
+    # Enable with `-e ecs_service_test_placement_diff=true` once the fix is merged.
+    - name: modify placement constraints and strategy
+      when: ecs_service_test_placement_diff | default(false) | bool
+      block:
+        - name: modify placement constraints (check mode)
+          ecs_service:
+            state: present
+            name: "{{ ecs_ladder_service }}"
+            cluster: "{{ ecs_cluster_name }}"
+            task_definition: "{{ ecs_ladder_task_2 }}"
+            desired_count: 1
+            tags:
+              Env: ladder
+            placement_constraints:
+              - type: distinctInstance
+          check_mode: true
+          register: ecs_ladder_constraints_check
+
+        - name: modify placement constraints
+          ecs_service:
+            state: present
+            name: "{{ ecs_ladder_service }}"
+            cluster: "{{ ecs_cluster_name }}"
+            task_definition: "{{ ecs_ladder_task_2 }}"
+            desired_count: 1
+            tags:
+              Env: ladder
+            placement_constraints:
+              - type: distinctInstance
+          register: ecs_ladder_constraints
+
+        - name: modify placement constraints again
+          ecs_service:
+            state: present
+            name: "{{ ecs_ladder_service }}"
+            cluster: "{{ ecs_cluster_name }}"
+            task_definition: "{{ ecs_ladder_task_2 }}"
+            desired_count: 1
+            tags:
+              Env: ladder
+            placement_constraints:
+              - type: distinctInstance
+          register: ecs_ladder_constraints_again
+
+        - assert:
+            that:
+              - ecs_ladder_constraints_check is changed
+              - ecs_ladder_constraints is changed
+              - ecs_ladder_constraints.service.placementConstraints | length == 1
+              - ecs_ladder_constraints_again is not changed
+
+        - name: modify placement strategy
+          ecs_service:
+            state: present
+            name: "{{ ecs_ladder_service }}"
+            cluster: "{{ ecs_cluster_name }}"
+            task_definition: "{{ ecs_ladder_task_2 }}"
+            desired_count: 1
+            tags:
+              Env: ladder
+            placement_constraints:
+              - type: distinctInstance
+            placement_strategy: "{{ ecs_service_placement_strategy }}"
+          register: ecs_ladder_strategy
+
+        - name: modify placement strategy again
+          ecs_service:
+            state: present
+            name: "{{ ecs_ladder_service }}"
+            cluster: "{{ ecs_cluster_name }}"
+            task_definition: "{{ ecs_ladder_task_2 }}"
+            desired_count: 1
+            tags:
+              Env: ladder
+            placement_constraints:
+              - type: distinctInstance
+            placement_strategy: "{{ ecs_service_placement_strategy }}"
+          register: ecs_ladder_strategy_again
+
+        - assert:
+            that:
+              - ecs_ladder_strategy is changed
+              - ecs_ladder_strategy.service.placementStrategy | length == 1
+              - ecs_ladder_strategy_again is not changed
+
+    # I5 - ecs_service_info
+    - name: list the service ARNs of the cluster
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+      register: ecs_ladder_list
+
+    - name: list the service ARNs of the cluster (check mode)
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+      check_mode: true
+      register: ecs_ladder_list_check
+
+    - assert:
+        that:
+          - ecs_ladder_list is not changed
+          - ecs_ladder_list.msg is match('Found \d+ service')
+          - ecs_ladder_create.service.serviceArn in ecs_ladder_list.services
+          - ecs_ladder_list_check.services == ecs_ladder_list.services
+          - "'services_not_running' not in ecs_ladder_list"
+
+    - name: describe the service by name, without the events
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service: "{{ ecs_ladder_service }}"
+        details: true
+        events: false
+      register: ecs_ladder_details
+
+    - name: describe the service by name, with the events
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        name:
+          - "{{ ecs_ladder_service }}"
+        details: true
+      register: ecs_ladder_details_events
+
+    - assert:
+        that:
+          - ecs_ladder_details.services | length == 1
+          - ecs_ladder_details.services[0].serviceName == ecs_ladder_service
+          - ecs_ladder_details.services[0].createdAt is string
+          - "'events' not in ecs_ladder_details.services[0]"
+          - ecs_ladder_details.services_not_running == []
+          - "'events' in ecs_ladder_details_events.services[0]"
+
+    - name: describe an existing and a missing service
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service:
+          - "{{ ecs_ladder_service }}"
+          - "{{ ecs_ladder_missing_service }}"
+        details: true
+      register: ecs_ladder_mixed
+
+    - assert:
+        that:
+          - ecs_ladder_mixed.services | length == 1
+          - ecs_ladder_mixed.services_not_running | length == 1
+          - ecs_ladder_mixed.services_not_running[0].reason == 'MISSING'
+
+    - name: describe all the services of the cluster
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        details: true
+      register: ecs_ladder_all
+
+    - assert:
+        that:
+          - ecs_ladder_all.services | length == ecs_ladder_list.services | length
+
+    - name: list the services of a cluster that does not exist
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}-missing"
+      register: ecs_ladder_no_cluster
+
+    - name: describe the services of a cluster that does not exist
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}-missing"
+        service: "{{ ecs_ladder_service }}"
+        details: true
+      register: ecs_ladder_no_cluster_details
+
+    - assert:
+        that:
+          - ecs_ladder_no_cluster is not failed
+          - ecs_ladder_no_cluster.services == []
+          - ecs_ladder_no_cluster_details is not failed
+          - ecs_ladder_no_cluster_details.services == []
+
+    # I4 - delete ladder
+    - name: delete service (check mode)
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        force_deletion: true
+      check_mode: true
+      register: ecs_ladder_delete_check
+
+    - name: assert the service still exists after the check mode delete
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service: "{{ ecs_ladder_service }}"
+        details: true
+      register: ecs_ladder_info
+
+    - assert:
+        that:
+          - ecs_ladder_delete_check is changed
+          - "ecs_ladder_delete_check.msg == 'Check mode: would have deleted service ' ~ ecs_ladder_service ~ '.'"
+          - ecs_ladder_info.services[0].status == 'ACTIVE'
+
+    - name: delete service
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        force_deletion: true
+      register: ecs_ladder_delete
+
+    - name: delete service again (check mode)
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      check_mode: true
+      register: ecs_ladder_delete_again_check
+
+    - name: delete service again
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      register: ecs_ladder_delete_again
+
+    - assert:
+        that:
+          - ecs_ladder_delete is changed
+          - ecs_ladder_delete.msg == 'Deleted service ' ~ ecs_ladder_service ~ '.'
+          - ecs_ladder_delete.service.serviceName == ecs_ladder_service
+          - ecs_ladder_delete_again_check is not changed
+          - ecs_ladder_delete_again is not changed
+          - ecs_ladder_delete_again.msg is match('Service .* is already (DRAINING|INACTIVE)')
+
+    - name: delete a service that never existed (check mode)
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_missing_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      check_mode: true
+      register: ecs_ladder_missing_check
+
+    - name: delete a service that never existed
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_missing_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      register: ecs_ladder_missing
+
+    - assert:
+        that:
+          - ecs_ladder_missing_check is not changed
+          - ecs_ladder_missing is not changed
+          - ecs_ladder_missing.msg == 'Service ' ~ ecs_ladder_missing_service ~ ' does not exist.'
+          - ecs_ladder_missing.service == {}
+
+    - name: delete a service in a cluster that does not exist
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_missing_service }}"
+        cluster: "{{ ecs_cluster_name }}-missing"
+      register: ecs_ladder_missing_cluster
+
+    - assert:
+        that:
+          - ecs_ladder_missing_cluster is not changed
+          - ecs_ladder_missing_cluster.service == {}
+
+    - name: waiting for the deletion of a service that does not exist fails
+      ecs_service:
+        state: deleting
+        name: "{{ ecs_ladder_missing_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      ignore_errors: true
+      register: ecs_ladder_deleting_missing
+
+    - assert:
+        that:
+          - ecs_ladder_deleting_missing is failed
+          - "'not found' in ecs_ladder_deleting_missing.msg"
+
+    - name: create a service to delete with wait
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_wait_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 0
+
+    - name: delete the service and wait for it to be inactive
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_wait_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+        wait: true
+      register: ecs_ladder_delete_wait
+
+    - name: get the status of the deleted service
+      ecs_service_info:
+        cluster: "{{ ecs_cluster_name }}"
+        service: "{{ ecs_ladder_wait_service }}"
+        details: true
+      register: ecs_ladder_info
+
+    - assert:
+        that:
+          - ecs_ladder_delete_wait is changed
+          - ecs_ladder_info.services | map(attribute='status') | list in [[], ['INACTIVE']]
+
+    - name: state=deleting on an already inactive service changes nothing
+      ecs_service:
+        state: deleting
+        name: "{{ ecs_ladder_wait_service }}"
+        cluster: "{{ ecs_cluster_name }}"
+      register: ecs_ladder_deleting_inactive
+      when: ecs_ladder_info.services | length > 0
+
+    - assert:
+        that:
+          - ecs_ladder_deleting_inactive is not changed
+          - ecs_ladder_deleting_inactive.msg is match('Service .* is already INACTIVE')
+      when: ecs_ladder_info.services | length > 0
+
+    - name: create a service to delete without waiting
+      ecs_service:
+        state: present
+        name: "{{ ecs_ladder_wait_service }}-2"
+        cluster: "{{ ecs_cluster_name }}"
+        task_definition: "{{ ecs_ladder_task_1 }}"
+        desired_count: 0
+
+    - name: delete the service without waiting
+      ecs_service:
+        state: absent
+        name: "{{ ecs_ladder_wait_service }}-2"
+        cluster: "{{ ecs_cluster_name }}"
+
+    - name: wait for the service to become inactive with state=deleting
+      ecs_service:
+        state: deleting
+        name: "{{ ecs_ladder_wait_service }}-2"
+        cluster: "{{ ecs_cluster_name }}"
+      register: ecs_ladder_deleting
+
+    - assert:
+        that:
+          - ecs_ladder_deleting.service.status == 'INACTIVE'
+          - ecs_ladder_deleting.msg is match('Service .* is (now|already) INACTIVE')
+
+  always:
+    - name: delete the ladder services
+      ecs_service:
+        state: absent
+        name: "{{ item }}"
+        cluster: "{{ ecs_cluster_name }}"
+        force_deletion: true
+      loop:
+        - "{{ ecs_ladder_service }}"
+        - "{{ ecs_ladder_wait_service }}"
+        - "{{ ecs_ladder_wait_service }}-2"
+      ignore_errors: true
+
+    - name: deregister the ladder task definitions
+      ecs_taskdefinition:
+        state: absent
+        arn: "{{ item }}"
+      loop:
+        - "{{ ecs_ladder_td_1.taskdefinition.taskDefinitionArn | default('') }}"
+        - "{{ ecs_ladder_td_2.taskdefinition.taskDefinitionArn | default('') }}"
+      when: item
+      ignore_errors: true

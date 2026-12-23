@@ -1,0 +1,13 @@
+minor_changes:
+  - ecs_service - Move the ECS service API calls into ``module_utils/ecs.py`` and use the ``AWSErrorHandler`` error handling pattern.
+  - ecs_service - Add type hints, semantic markup and a complete ``RETURN`` block.
+  - ecs_service - Return a ``msg`` describing the changes made, or the changes that would have been made in check mode, and always return ``service``.
+  - ecs_service - The service is re-read after it is created or updated, so ``service`` always has the tags as a dictionary and the timestamps as strings.
+  - ecs_service - The update restrictions (scheduling strategy, service registries, launch type, tags, ...) now also fail in check mode.
+  - ecs_service - ``state=absent`` is a no-op on a ``DRAINING`` or ``INACTIVE`` service, and ``state=present`` fails with a clear message on a ``DRAINING`` one.
+  - ecs_service - ``state=deleting`` and ``wait=true`` use the ``services_inactive`` waiter. ``state=deleting`` reports ``changed`` when the service becomes ``INACTIVE``.
+  - ecs_service - Do not send empty ``clientToken``, ``role``, ``deploymentConfiguration``, ``placementStrategy`` and ``taskDefinition`` values to the API.
+  - ecs_service_info - Move the ECS service API calls into ``module_utils/ecs.py`` and use the ``AWSErrorHandler`` error handling pattern.
+  - ecs_service_info - Add type hints, semantic markup and a complete ``RETURN`` block.
+  - ecs_service_info - Return a ``msg``, and return an empty list instead of failing when the cluster does not exist.
+  - ecs_service_info - Return ``services_not_running`` with the failures reported by ECS for the services that could not be described.
