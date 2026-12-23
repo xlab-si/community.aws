@@ -138,6 +138,60 @@ def test_service_matches_code_deploy_ignores_task_definition(module):
     assert ecs_service._service_matches(module, service, []) is True
 
 
+@pytest.mark.parametrize(
+    "param,requested,current,matches",
+    [
+        ("placement_constraints", [dict(type="distinctInstance", expression=None)], [], False),
+        (
+            "placement_constraints",
+            [dict(type="distinctInstance", expression=None)],
+            [dict(type="distinctInstance")],
+            True,
+        ),
+        (
+            "placement_constraints",
+            [dict(type="memberOf", expression="attribute:a == b")],
+            [dict(type="memberOf", expression="attribute:a == c")],
+            False,
+        ),
+        (
+            "placement_constraints",
+            [dict(type="distinctInstance", expression=None), dict(type="memberOf", expression="x")],
+            [dict(type="memberOf", expression="x"), dict(type="distinctInstance")],
+            True,
+        ),
+        ("placement_strategy", [dict(type="spread", field="host")], [], False),
+        ("placement_strategy", [dict(type="binpack", field="memory")], [dict(type="binpack", field="MEMORY")], True),
+        (
+            "placement_strategy",
+            [dict(type="spread", field="host"), dict(type="binpack", field="memory")],
+            [dict(type="binpack", field="MEMORY"), dict(type="spread", field="host")],
+            False,
+        ),
+    ],
+)
+def test_service_matches_placement(module, param, requested, current, matches):
+    module.params[param] = requested
+    key = "placementConstraints" if param == "placement_constraints" else "placementStrategy"
+    assert ecs_service._service_matches(module, _service(**{key: current}), []) is matches
+
+
+@pytest.mark.parametrize(
+    "param,purge,key",
+    [
+        ("placement_constraints", "purge_placement_constraints", "placementConstraints"),
+        ("placement_strategy", "purge_placement_strategy", "placementStrategy"),
+    ],
+)
+def test_service_matches_placement_purge(module, param, purge, key):
+    service = _service(**{key: [dict(type="random")]})
+    # Nothing requested keeps the existing rules, unless purging.
+    assert ecs_service._service_matches(module, service, []) is True
+    module.params[purge] = True
+    assert ecs_service._service_matches(module, service, []) is False
+    assert ecs_service._service_matches(module, _service(), []) is True
+
+
 def test_service_matches_daemon_ignores_desired_count(module):
     module.params.update(scheduling_strategy="DAEMON", desired_count=None)
     assert ecs_service._service_matches(module, _service(desiredCount=5), []) is True

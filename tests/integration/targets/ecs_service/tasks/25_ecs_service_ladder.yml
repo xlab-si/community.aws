@@ -229,10 +229,8 @@
           - ecs_ladder_args_fail is failed
           - "'task_definition or force_new_deployment' in ecs_ladder_args_fail.msg"
 
-    # B1 (#1414): placement constraints and strategy are not part of the diff yet.
-    # Enable with `-e ecs_service_test_placement_diff=true` once the fix is merged.
+    # B1 (#1414): changes of the placement constraints and strategy are applied.
     - name: modify placement constraints and strategy
-      when: ecs_service_test_placement_diff | default(false) | bool
       block:
         - name: modify placement constraints (check mode)
           ecs_service:
@@ -292,7 +290,9 @@
               Env: ladder
             placement_constraints:
               - type: distinctInstance
-            placement_strategy: "{{ ecs_service_placement_strategy }}"
+            placement_strategy:
+              - type: spread
+                field: attribute:ecs.availability-zone
           register: ecs_ladder_strategy
 
         - name: modify placement strategy again
@@ -306,7 +306,9 @@
               Env: ladder
             placement_constraints:
               - type: distinctInstance
-            placement_strategy: "{{ ecs_service_placement_strategy }}"
+            placement_strategy:
+              - type: spread
+                field: attribute:ecs.availability-zone
           register: ecs_ladder_strategy_again
 
         - assert:

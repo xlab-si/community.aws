@@ -812,6 +812,7 @@ from typing import Any
 from typing import Dict
 from typing import List
 from typing import Optional
+from typing import Tuple
 
 try:
     import botocore
@@ -908,6 +909,27 @@ def _service_registries(module) -> List[Dict[str, Any]]:
     return [snake_dict_to_camel_dict(registry) for registry in module.params["service_registries"]]
 
 
+def _placement_matches(
+    requested: List[Dict[str, Any]], current: List[Dict[str, Any]], purge: bool, ordered: bool
+) -> bool:
+    """Whether the placement constraints or strategy of the service are the requested ones.
+
+    Nothing requested only differs from a service that has some when purging.
+    """
+    if not requested:
+        return not (purge and current)
+
+    # ECS may change the case of the values, e.g. the binpack field "memory" is returned as "MEMORY".
+    def normalise(items: List[Dict[str, Any]]) -> List[Tuple[str, str, str]]:
+        rules = [
+            (item.get("type", "").lower(), (item.get("field") or "").lower(), item.get("expression") or "")
+            for item in items
+        ]
+        return rules if ordered else sorted(rules)
+
+    return normalise(_camel_list(requested)) == normalise(current)
+
+
 def _service_matches(module, service: Dict[str, Any], load_balancers: List[Dict[str, Any]]) -> bool:
     """Whether the existing service already has the requested configuration."""
     params = module.params
@@ -932,6 +954,22 @@ def _service_matches(module, service: Dict[str, Any], load_balancers: List[Dict[
         return False
 
     if (params["enable_execute_command"] or False) != service.get("enableExecuteCommand", False):
+        return False
+
+    # Constraints have no order, the strategy rules are applied in order.
+    if not _placement_matches(
+        params["placement_constraints"],
+        service.get("placementConstraints", []),
+        params["purge_placement_constraints"],
+        ordered=False,
+    ):
+        return False
+    if not _placement_matches(
+        params["placement_strategy"],
+        service.get("placementStrategy", []),
+        params["purge_placement_strategy"],
+        ordered=True,
+    ):
         return False
 
     # The DAEMON scheduling strategy returns a desired count equal to the number of instances running.
